@@ -16,6 +16,7 @@ The platform combines speech processing, acoustic analysis, temporal grounding, 
 - [Project Objectives](#-project-objectives)
 - [Key Features](#-key-features)
 - [How SpeechLab Works](#-how-speechlab-works)
+- [Visual Walkthrough](#-visual-walkthrough)
 - [Technical Approach](#-technical-approach)
 - [System Architecture](#-system-architecture)
 - [Technology Stack](#-technology-stack)
@@ -184,6 +185,80 @@ The system presents identified patterns, explains the observations, and provides
 **Step 7 – Replay and Review**
 
 Users can revisit the identified audio segments, understand their speaking behaviour, and use the feedback during subsequent practice sessions.
+
+## 🖼️ Visual Walkthrough
+
+The screenshots below follow the numbered files in `screenshots/` and show SpeechLab from its introduction through recording, transcript review, coaching feedback, and progress tracking.
+
+### Application Overview
+
+#### 1. Landing Page Introduction
+
+<p><img src="screenshots/1.jpg" alt="SpeechLab landing page with its main message and navigation" width="900"></p>
+
+The landing page introduces SpeechLab as a place to understand where a speech works and where it can improve. Its navigation and Get started button guide visitors toward learning about the application or beginning.
+
+#### 2. From Voice to Evidence
+
+<p><img src="screenshots/2.jpg" alt="Demonstration connecting a speech moment to a waveform and transcript excerpt" width="900"></p>
+
+This section is labelled as a demonstration and shows a waveform marker at 00:19 alongside a speech excerpt. It illustrates the product idea of connecting a moment in a recording to context and useful feedback.
+
+#### 3. Get Started Call to Action
+
+<p><img src="screenshots/3.jpg" alt="Landing page call to action inviting users to get started" width="900"></p>
+
+The closing landing-page section encourages visitors to listen more closely and move forward with their practice. The Get started button provides a clear next step into the application.
+
+### User Authentication
+
+#### 4. Sign-In and Account Options
+
+<p><img src="screenshots/4.jpg" alt="Sign-in form with Google, email and password options" width="900"></p>
+
+The sign-in screen offers Google and email-and-password authentication, along with password recovery and account creation links. A note explains that Google sign-in requires provider setup in Supabase.
+
+### Recording and Transcription
+
+#### 5. Recording Workspace
+
+<p><img src="screenshots/5.jpg" alt="Recording workspace with record speech and upload audio options" width="900"></p>
+
+Users can choose to record speech or upload an audio file from the recording workspace. The screen explains that microphone access begins when recording starts and that a take can be reviewed before it is saved.
+
+#### 6. Saved Recording Playback
+
+<p><img src="screenshots/6.jpg" alt="Saved recording with playback controls and recording details" width="900"></p>
+
+The saved-recording view shows the recording title, playback controls, and details such as duration and file information. It gives users a place to listen back before moving on to transcript review and analysis.
+
+#### 7. Speech Transcript
+
+<p><img src="screenshots/7.jpg" alt="Completed speech transcription with transcript text and copy controls" width="900"></p>
+
+This screen displays a completed transcript and provides controls to transcribe the recording again or copy the text. It distinguishes transcription and available word timestamps from scores, coaching, or acoustic analysis.
+
+### Findings and Coaching
+
+#### 8. Timestamped Speech Feedback
+
+<p><img src="screenshots/8.jpg" alt="Speech improvement coach showing a long-pause finding, evidence, and timestamp" width="900"></p>
+
+The coaching view presents a long-pause observation with measured evidence and the timestamp 0:38–0:39. Users can replay the marked segment and review a practical suggestion for their next practice.
+
+### Progress Tracking
+
+#### 9. Speaking Progress Dashboard
+
+<p><img src="screenshots/9.jpg" alt="Speaking progress dashboard with summary metrics and pace chart" width="900"></p>
+
+The dashboard summarizes eligible takes, latest speaking pace, filler rate, and active goals for the selected period. It also introduces a pace-over-time view to help users review measurements across recordings.
+
+#### 10. Pause Trends and Personal Goals
+
+<p><img src="screenshots/10.jpg" alt="Progress dashboard charts for long pauses and a personal targets section" width="900"></p>
+
+This dashboard section compares long-pause frequency and average long-pause duration across recordings. The Personal Targets area provides a place to add goals and connect progress review with continued practice.
 
 ## 🧠 Technical Approach
 
@@ -495,9 +570,6 @@ SpeechLab aims to bridge the gap between speaking and understanding how we speak
 
 ---
 
-## 📄 License
-
-Add your preferred open-source license before publishing the repository.
 
 ---
 
