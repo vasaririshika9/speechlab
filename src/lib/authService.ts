@@ -421,26 +421,47 @@ export async function signInWithGoogleOAuth(): Promise<{ success: boolean; error
 
   try {
     // Check if Google provider is actually enabled in this Supabase project
+    let settingsRes: Response;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 3500);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3500);
-      const settingsRes = await fetch(`${supabaseUrl}/auth/v1/settings`, {
+      settingsRes = await fetch(`${supabaseUrl}/auth/v1/settings`, {
         method: 'GET',
         headers: { apikey: supabaseAnonKey || '' },
         signal: controller.signal,
       });
+    } catch (err: unknown) {
+      if (isNetworkOrServerUnreachable(err)) {
+        return { success: false, error: getUnreachableServerMessage() };
+      }
+      return {
+        success: false,
+        error: 'Unable to verify Google Sign-In settings. Please check that Supabase Auth is enabled and reachable.',
+      };
+    } finally {
       clearTimeout(timeoutId);
-      if (settingsRes.ok) {
-        const settings = await settingsRes.json();
-        if (settings.external && settings.external.google === false) {
-          return {
-            success: false,
-            error: 'Google Sign-In is not enabled yet in your Supabase project. Please use email & password below, or enable Google under Authentication → Providers in your Supabase dashboard.',
-          };
-        }
+    }
+
+    if (!settingsRes.ok) {
+      return {
+        success: false,
+        error: `Unable to verify Google Sign-In settings (HTTP ${settingsRes.status}). Please check your Supabase project configuration.`,
+      };
+    }
+
+    try {
+      const settings = await settingsRes.json();
+      if (settings.external && settings.external.google === false) {
+        return {
+          success: false,
+          error: 'Google Sign-In is not enabled yet in your Supabase project. Please use email & password below, or enable Google under Authentication → Providers in your Supabase dashboard.',
+        };
       }
     } catch {
-      // Continue to OAuth attempt if settings check fails
+      return {
+        success: false,
+        error: 'Unable to read Google Sign-In settings from Supabase. Please check your project configuration and try again.',
+      };
     }
 
     // Generate OAuth URL with skipBrowserRedirect so we can safely test reachability
@@ -581,4 +602,123 @@ export async function signOutUser(): Promise<void> {
       // Ignore network errors during sign out
     }
   }
+}
+
+export interface UserProfileData {
+  id: string;
+  display_name: string;
+  email: string;
+  avatar_url?: string;
+  onboarding_completed: boolean;
+  primary_goal: string | null;
+  selected_contexts: string[];
+  experience_level: string | null;
+  coaching_priorities: string[];
+  feedback_style: string | null;
+  detail_level: string | null;
+  practice_frequency: string | null;
+  upcoming_event_date: string | null;
+  personal_goal: string | null;
+}
+
+/**
+ * Builds a user profile synchronously from the user object and Google metadata.
+ */
+export function buildProfileFromUser(user: User): UserProfileData {
+  const meta = user.user_metadata || {};
+  const email = user.email || (typeof meta.email === 'string' ? meta.email : '') || '';
+
+  const googleName =
+    (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
+    (typeof meta.name === 'string' && meta.name.trim()) ||
+    (typeof meta.display_name === 'string' && meta.display_name.trim()) ||
+    '';
+
+  const fallbackName = googleName || (email ? email.split('@')[0] : 'SpeechLab speaker');
+  const avatarUrl =
+    (typeof meta.avatar_url === 'string' && meta.avatar_url) ||
+    (typeof meta.picture === 'string' && meta.picture) ||
+    undefined;
+
+  return {
+    id: user.id,
+    display_name: fallbackName,
+    email: email,
+    avatar_url: avatarUrl,
+    onboarding_completed: true,
+    primary_goal: 'Clearer pacing in presentations',
+    selected_contexts: ['University'],
+    experience_level: 'Intermediate',
+    coaching_priorities: ['Pacing', 'Pauses'],
+    feedback_style: 'Balanced',
+    detail_level: 'Prioritized',
+    practice_frequency: 'Weekly',
+    upcoming_event_date: null,
+    personal_goal: null,
+  };
+}
+
+/**
+ * Retrieves or builds a complete user profile using Google/OAuth metadata and Supabase DB
+ */
+export async function fetchOrCreateUserProfile(user: User): Promise<UserProfileData> {
+  const baseProfile = buildProfileFromUser(user);
+  const meta = user.user_metadata || {};
+  const googleName =
+    (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
+    (typeof meta.name === 'string' && meta.name.trim()) ||
+    (typeof meta.display_name === 'string' && meta.display_name.trim()) ||
+    '';
+
+  if (!supabase || !hasSupabaseConfig) {
+    return baseProfile;
+  }
+
+  try {
+    // Timeout network query after 2.5 seconds to prevent hanging
+    const queryPromise = supabase
+      .from('user_profiles')
+      .select('*')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) =>
+      setTimeout(() => resolve({ data: null, error: { message: 'Profile query timed out' } }), 2500)
+    );
+
+    const { data, error } = await Promise.race([queryPromise, timeoutPromise]);
+
+    if (!error && data) {
+      if (googleName && (!data.display_name || data.display_name === baseProfile.email.split('@')[0])) {
+        try {
+          await supabase
+            .from('user_profiles')
+            .update({ display_name: googleName, updated_at: new Date().toISOString() })
+            .eq('id', user.id);
+          data.display_name = googleName;
+        } catch {
+          // Ignore write errors if restricted
+        }
+      }
+
+      return {
+        ...baseProfile,
+        display_name: (data.display_name && data.display_name.trim()) ? data.display_name : baseProfile.display_name,
+        onboarding_completed: data.onboarding_completed ?? true,
+        primary_goal: data.primary_goal ?? baseProfile.primary_goal,
+        selected_contexts: Array.isArray(data.selected_contexts) ? data.selected_contexts : baseProfile.selected_contexts,
+        experience_level: data.experience_level ?? baseProfile.experience_level,
+        coaching_priorities: Array.isArray(data.coaching_priorities) ? data.coaching_priorities : baseProfile.coaching_priorities,
+        feedback_style: data.feedback_style ?? baseProfile.feedback_style,
+        detail_level: data.detail_level ?? baseProfile.detail_level,
+        practice_frequency: data.practice_frequency ?? baseProfile.practice_frequency,
+        upcoming_event_date: data.upcoming_event_date ?? null,
+        personal_goal: data.personal_goal ?? null,
+      };
+    }
+  } catch {
+    // Fall back to baseProfile from Google metadata if anything fails
+  }
+
+  return baseProfile;
 }

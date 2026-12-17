@@ -34,6 +34,7 @@ import {
   TrendingUp,
   Upload,
   Volume2,
+  VolumeX,
   Zap,
 } from 'lucide-react';
 import { supabase, hasSupabaseConfig, supabaseUrl } from '@/lib/supabase';
@@ -46,6 +47,9 @@ import {
   getResendCooldownRemaining,
   checkAuthHealth,
   sendPasswordReset,
+  fetchOrCreateUserProfile,
+  buildProfileFromUser,
+  type UserProfileData,
 } from '@/lib/authService';
 
 
@@ -53,19 +57,33 @@ type Route = 'landing' | 'login' | 'signup' | 'app';
 type View = 'overview' | 'new' | 'results' | 'architecture' | 'practice' | 'recordings' | 'compare' | 'rubrics' | 'settings';
 type AnalysisMode = 'reference' | 'rubric';
 
-type UserProfile = {
-  id: string;
-  display_name: string;
-  onboarding_completed: boolean;
-  primary_goal: string | null;
-  selected_contexts: string[];
-  experience_level: string | null;
-  coaching_priorities: string[];
-  feedback_style: string | null;
-  detail_level: string | null;
-  practice_frequency: string | null;
-  upcoming_event_date: string | null;
-  personal_goal: string | null;
+type UserProfile = UserProfileData;
+
+type ActiveRecording = {
+  title: string;
+  audioUrl: string;
+  duration: number;
+  fileSize?: string;
+  transcript: string;
+  isSample: boolean;
+  savedDate?: string;
+  speakerName?: string;
+};
+
+const demoProfile: UserProfile = {
+  id: 'demo',
+  display_name: 'Demo speaker',
+  email: '',
+  onboarding_completed: true,
+  primary_goal: 'Clearer pacing in presentations',
+  selected_contexts: ['University'],
+  experience_level: 'Intermediate',
+  coaching_priorities: ['Pacing', 'Pauses'],
+  feedback_style: 'Balanced',
+  detail_level: 'Prioritized',
+  practice_frequency: 'Weekly',
+  upcoming_event_date: null,
+  personal_goal: null,
 };
 
 type PracticePlan = {
@@ -131,6 +149,24 @@ const sampleFindings: Finding[] = [
 const sampleTranscript = 'Your hands lie open in the long-fresh grass. The finger points look through like rosy blooms. Your eyes smile peace. The pasture gleams and glooms beneath billowing skies that scatter and amass. All round our nest far as the eye can pass. Our golden king cup feels with silver edge where the cow partially skirts the Hawthorn hedge to his visible silence still is the hourglass. Your hands lie open in the long-fresh grass. The finger points look through like rosy blooms. Your eyes smile peace. The pasture gleams and glooms beneath billowing skies that scatter and amass. All round our nest far as the eye can pass. Our golden king cup feels with silver edge where the cow partially skirts the Hawthorn hedge to his visible silence still is the hourglass.';
 
 const DEMO_DURATION = 58;
+
+const DEFAULT_SAMPLE_RECORDING: ActiveRecording = {
+  title: 'Comparison Of Vernacular And Refined Speech',
+  audioUrl: '/audio/comparison-of-vernacular-and-refined-speech.wav',
+  duration: 54,
+  fileSize: '2.3 MB',
+  transcript: sampleTranscript,
+  isSample: true,
+  savedDate: '23 Oct 2026, 11:52',
+  speakerName: 'SpeechLab demo speaker',
+};
+
+function formatTime(seconds: number): string {
+  if (isNaN(seconds) || !isFinite(seconds) || seconds < 0) return '0:00';
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
 
 const navItems: { id: View; label: string; index: string; icon: typeof BarChart3 }[] = [
   { id: 'overview', label: 'Overview', index: '01', icon: BarChart3 },
@@ -988,7 +1024,17 @@ function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
    PAGE 3: OVERVIEW / PERSONAL PROGRESS DASHBOARD (Screenshots 9 & 10)
    ========================================================================== */
 
-function Overview({ setView }: { setView: (view: View) => void; profile: UserProfile; plan: PracticePlan; onCompleteActivity: (id: string) => void }) {
+function Overview({
+  setView,
+  profile,
+  plan,
+  onCompleteActivity,
+}: {
+  setView: (view: View) => void;
+  profile: UserProfile;
+  plan: PracticePlan;
+  onCompleteActivity: (id: string) => void;
+}) {
   const [dateRange] = useState('Last 30 days');
   const [hoveredPoint, setHoveredPoint] = useState<'pause' | null>(null);
 
@@ -1001,9 +1047,9 @@ function Overview({ setView }: { setView: (view: View) => void; profile: UserPro
             <ArrowLeft size={15} /> Back to dashboard
           </button>
           <div className="section-kicker">PERSONAL PROGRESS DASHBOARD</div>
-          <h2>Your Speaking Progress</h2>
+          <h2>{profile.id !== 'demo' && profile.display_name ? `${profile.display_name}’s Speaking Progress` : 'Your Speaking Progress'}</h2>
           <p>
-            Follow measured changes across saved, completed transcripts. Each chart uses only the recordings and timestamps that can support that metric.
+            {profile.email ? `Signed in as ${profile.email}. ` : ''}Follow measured changes across saved, completed transcripts. Each chart uses only the recordings and timestamps that can support that metric.
           </p>
         </div>
 
@@ -1196,7 +1242,15 @@ function Overview({ setView }: { setView: (view: View) => void; profile: UserPro
    PAGE 4: RECORDING WORKSPACE / NEW ANALYSIS (Screenshot 5)
    ========================================================================== */
 
-function NewAnalysis({ setView }: { setView: (view: View) => void }) {
+function NewAnalysis({
+  setView,
+  onSelectRecording,
+  profile,
+}: {
+  setView: (view: View) => void;
+  onSelectRecording?: (rec: ActiveRecording) => void;
+  profile?: UserProfile | null;
+}) {
   const [mode, setMode] = useState<'record' | 'upload'>('record');
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
@@ -1269,6 +1323,32 @@ function NewAnalysis({ setView }: { setView: (view: View) => void }) {
     setIsProcessing(true);
     setTimeout(() => {
       setIsProcessing(false);
+      if (onSelectRecording) {
+        if (mode === 'record' && audioBlobUrl) {
+          onSelectRecording({
+            title: `Recording Take (${formatTimer(recordSeconds)})`,
+            audioUrl: audioBlobUrl,
+            duration: Math.max(recordSeconds, 1),
+            fileSize: `${((Math.max(recordSeconds, 1) * 32) / 1024).toFixed(1)} MB`,
+            transcript: transcript.trim() || 'Recorded participant speech in private workspace.',
+            isSample: false,
+            savedDate: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+            speakerName: profile?.display_name || profile?.email || 'SpeechLab speaker',
+          });
+        } else if (mode === 'upload' && uploadedFile) {
+          const url = URL.createObjectURL(uploadedFile);
+          onSelectRecording({
+            title: uploadedFile.name.replace(/\.[^/.]+$/, ''),
+            audioUrl: url,
+            duration: 54,
+            fileSize: `${(uploadedFile.size / 1024 / 1024).toFixed(2)} MB`,
+            transcript: transcript.trim() || 'Uploaded participant speech file.',
+            isSample: false,
+            savedDate: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+            speakerName: profile?.display_name || profile?.email || 'SpeechLab speaker',
+          });
+        }
+      }
       setView('results');
     }, 1200);
   };
@@ -1404,60 +1484,142 @@ function NewAnalysis({ setView }: { setView: (view: View) => void }) {
    PAGE 5: SAVED ANALYSIS / RESULTS & EVIDENCE (Screenshots 6, 7, 8)
    ========================================================================== */
 
-function ResultsDemo({ profile }: { profile: UserProfile | null }) {
+function ResultsDemo({
+  profile,
+  recording = DEFAULT_SAMPLE_RECORDING,
+}: {
+  profile: UserProfile | null;
+  recording?: ActiveRecording;
+}) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(recording.duration || 54);
   const [activeTab, setActiveTab] = useState<'rate' | 'pitch' | 'energy'>('rate');
   const [selectedFinding, setSelectedFinding] = useState(0);
   const [copied, setCopied] = useState(false);
-  const rafRef = useRef<number | undefined>(undefined);
-  const lastTickRef = useRef<number>(0);
+  const [isMuted, setIsMuted] = useState(false);
+  const [audioError, setAudioError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!playing) return;
-    lastTickRef.current = performance.now();
-    const tick = (now: number) => {
-      const delta = (now - lastTickRef.current) / 1000;
-      lastTickRef.current = now;
-      setCurrentTime((prev) => {
-        const next = prev + delta;
-        if (next >= DEMO_DURATION) {
-          setPlaying(false);
-          return DEMO_DURATION;
-        }
-        return next;
-      });
-      rafRef.current = requestAnimationFrame(tick);
-    };
-    rafRef.current = requestAnimationFrame(tick);
-    return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-    };
-  }, [playing]);
+    setCurrentTime(0);
+    setPlaying(false);
+    setDuration(recording.duration || 54);
+    setAudioError(null);
+  }, [recording.audioUrl]);
 
-  const togglePlay = () => setPlaying((p) => !p);
-  const scrubTo = (sec: number) => setCurrentTime(Math.max(0, Math.min(DEMO_DURATION, sec)));
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    const onPlay = () => setPlaying(true);
+    const onPause = () => setPlaying(false);
+    const onTimeUpdate = () => setCurrentTime(audio.currentTime);
+    const onLoadedMetadata = () => {
+      if (audio.duration && !isNaN(audio.duration) && isFinite(audio.duration) && audio.duration > 0) {
+        setDuration(audio.duration);
+      }
+      setAudioError(null);
+    };
+    const onEnded = () => {
+      setPlaying(false);
+      setCurrentTime(audio.duration || 0);
+    };
+    const onError = () => {
+      console.warn('Audio playback error occurred for URL:', recording.audioUrl);
+      setAudioError('Audio file could not be loaded or played. Please ensure the file format is supported.');
+      setPlaying(false);
+    };
+
+    audio.addEventListener('play', onPlay);
+    audio.addEventListener('pause', onPause);
+    audio.addEventListener('timeupdate', onTimeUpdate);
+    audio.addEventListener('loadedmetadata', onLoadedMetadata);
+    audio.addEventListener('ended', onEnded);
+    audio.addEventListener('error', onError);
+
+    return () => {
+      audio.removeEventListener('play', onPlay);
+      audio.removeEventListener('pause', onPause);
+      audio.removeEventListener('timeupdate', onTimeUpdate);
+      audio.removeEventListener('loadedmetadata', onLoadedMetadata);
+      audio.removeEventListener('ended', onEnded);
+      audio.removeEventListener('error', onError);
+    };
+  }, [recording.audioUrl]);
+
+  const togglePlay = async () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    try {
+      if (audio.paused) {
+        setAudioError(null);
+        await audio.play();
+      } else {
+        audio.pause();
+      }
+    } catch (err: unknown) {
+      console.error('Audio play failure:', err);
+      setAudioError(err instanceof Error ? err.message : 'Playback could not start. Please interact with the page first.');
+      setPlaying(false);
+    }
+  };
+
+  const scrubTo = (sec: number) => {
+    const target = Math.max(0, Math.min(duration, sec));
+    setCurrentTime(target);
+    const audio = audioRef.current;
+    if (audio) {
+      audio.currentTime = target;
+    }
+  };
+
+  const toggleMute = () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.muted = !isMuted;
+    setIsMuted(!isMuted);
+  };
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(sampleTranscript);
+    navigator.clipboard.writeText(recording.transcript || sampleTranscript);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const progressPct = (currentTime / DEMO_DURATION) * 100;
+  const progressPct = duration > 0 ? (currentTime / duration) * 100 : 0;
 
   return (
     <div className="results-demo">
+      <audio
+        ref={audioRef}
+        src={recording.audioUrl}
+        preload="metadata"
+        style={{ display: 'none' }}
+      />
+
       {/* Top Header Row (Screenshot 6) */}
       <button className="results-back-link" onClick={() => navigate('/app')}>
         <ArrowLeft size={16} /> Back to recordings
       </button>
 
       <div className="results-main-header">
-        <div className="section-kicker">SAVED RECORDING</div>
-        <h2>Comparison Of Vernacular And Refined Speech</h2>
-        <p>Saved 23 Oct 2026, 11:52 · {profile?.display_name || 'SpeechLab speaker'}</p>
+        <div className="section-kicker">{recording.isSample ? 'SAMPLE RECORDING' : 'SAVED RECORDING'}</div>
+        <h2>{recording.title}</h2>
+        <p>
+          Saved {recording.savedDate || 'Recent take'} ·{' '}
+          {recording.isSample
+            ? (profile?.display_name ? `${profile.display_name} (Sample take)` : 'SpeechLab demo speaker')
+            : (profile?.display_name || profile?.email || 'SpeechLab speaker')}
+        </p>
       </div>
+
+      {audioError && (
+        <div style={{ background: 'rgba(239, 68, 68, 0.12)', border: '1px solid #ef4444', borderRadius: '8px', padding: '12px 16px', color: '#f87171', fontSize: '13px', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
+          <AlertCircle size={16} />
+          <span>{audioError}</span>
+        </div>
+      )}
 
       {/* Card 1: Private Playback Card (Screenshot 6) */}
       <div className="playback-card">
@@ -1475,21 +1637,37 @@ function ResultsDemo({ profile }: { profile: UserProfile | null }) {
           <button className="play-toggle-btn" onClick={togglePlay} aria-label={playing ? 'Pause' : 'Play'}>
             {playing ? <Pause size={18} /> : <Play size={18} style={{ marginLeft: '2px' }} />}
           </button>
-          <div style={{ flex: 1, position: 'relative', height: '6px', background: 'var(--color-border)', borderRadius: '3px', cursor: 'pointer' }} onClick={(e) => {
-            const rect = e.currentTarget.getBoundingClientRect();
-            const pct = (e.clientX - rect.left) / rect.width;
-            scrubTo(pct * DEMO_DURATION);
-          }}>
-            <div style={{ width: `${progressPct}%`, height: '100%', background: 'var(--color-primary)', borderRadius: '3px' }} />
+          <div
+            style={{
+              flex: 1,
+              position: 'relative',
+              height: '6px',
+              background: 'var(--color-border)',
+              borderRadius: '3px',
+              cursor: 'pointer',
+            }}
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const pct = (e.clientX - rect.left) / rect.width;
+              scrubTo(pct * duration);
+            }}
+          >
+            <div style={{ width: `${Math.min(100, Math.max(0, progressPct))}%`, height: '100%', background: 'var(--color-primary)', borderRadius: '3px' }} />
           </div>
           <span className="audio-meta-text">
-            {Math.floor(currentTime / 60)}:{Math.floor(currentTime % 60) < 10 ? '0' : ''}{Math.floor(currentTime % 60)} / 0:58
+            {formatTime(currentTime)} / {formatTime(duration)}
           </span>
-          <Volume2 size={16} style={{ color: 'var(--color-text-secondary)' }} />
+          <button
+            onClick={toggleMute}
+            style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '2px', color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'center' }}
+            title={isMuted ? 'Unmute' : 'Mute'}
+          >
+            {isMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+          </button>
         </div>
 
         <div className="audio-meta-text">
-          1 Comparison Of Vernacular And Refined Speech.mp3 · 1.1 MB · 0:58 · Audio uploaded
+          {recording.title} · {recording.fileSize || '1.1 MB'} · {formatTime(duration)} · {recording.isSample ? 'Sample audio take' : 'Audio take uploaded'}
         </div>
       </div>
 
@@ -1525,7 +1703,7 @@ function ResultsDemo({ profile }: { profile: UserProfile | null }) {
           onClick={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
             const pct = (e.clientX - rect.left) / rect.width;
-            scrubTo(pct * DEMO_DURATION);
+            scrubTo(pct * duration);
           }}
         >
           <div className="waveform-bars">
@@ -1536,15 +1714,15 @@ function ResultsDemo({ profile }: { profile: UserProfile | null }) {
             })}
           </div>
 
-          <div className="waveform-playhead" style={{ left: `${progressPct}%` }}>
+          <div className="waveform-playhead" style={{ left: `${Math.min(100, Math.max(0, progressPct))}%` }}>
             <span className="playhead-time">
-              {Math.floor(currentTime / 60)}:{Math.floor(currentTime % 60) < 10 ? '0' : ''}{Math.floor(currentTime % 60)}
+              {formatTime(currentTime)}
             </span>
           </div>
 
           {sampleFindings.map((f, index) => {
-            const leftPct = (f.start / DEMO_DURATION) * 100;
-            const widthPct = ((f.end - f.start) / DEMO_DURATION) * 100;
+            const leftPct = (f.start / (duration || 54)) * 100;
+            const widthPct = ((f.end - f.start) / (duration || 54)) * 100;
             return (
               <div
                 key={f.title}
@@ -1569,11 +1747,11 @@ function ResultsDemo({ profile }: { profile: UserProfile | null }) {
           <button onClick={togglePlay}>
             {playing ? <Pause size={14} /> : <Play size={14} />} {playing ? 'Pause' : 'Play'}
           </button>
-          <button onClick={() => scrubTo(currentTime + 5)} disabled={currentTime >= DEMO_DURATION}>
+          <button onClick={() => scrubTo(currentTime + 5)} disabled={currentTime >= duration}>
             +5s <ArrowRight size={14} />
           </button>
           <span className="waveform-time-display">
-            {Math.floor(currentTime)}s / {DEMO_DURATION}s
+            {Math.floor(currentTime)}s / {Math.floor(duration)}s
           </span>
         </div>
       </div>
@@ -1607,7 +1785,7 @@ function ResultsDemo({ profile }: { profile: UserProfile | null }) {
               {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? 'Copied' : 'Copy transcript'}
             </Button>
           </div>
-          <p className="transcript-text-content">{sampleTranscript}</p>
+          <p className="transcript-text-content">{recording.transcript || sampleTranscript}</p>
         </div>
       </div>
 
@@ -1631,7 +1809,7 @@ function ResultsDemo({ profile }: { profile: UserProfile | null }) {
           </div>
           <div className="focus-strip-info">
             <strong>2 supported focus areas for this take.</strong>
-            <small>134 recognized words · 0:58 of saved audio. The coach uses transcript, word timing, and duration evidence only.</small>
+            <small>134 recognized words · {formatTime(duration)} of saved audio. The coach uses transcript, word timing, and duration evidence only.</small>
           </div>
           <span className="saved-check-badge">✓ Saved</span>
         </div>
@@ -1643,10 +1821,16 @@ function ResultsDemo({ profile }: { profile: UserProfile | null }) {
               <span className="priority-badge">{f.priority ? 'Priority focus' : 'Worth practising'}</span>
               <button
                 className="replay-time-link"
-                onClick={() => {
+                onClick={async () => {
                   setSelectedFinding(i);
                   scrubTo(f.start);
-                  setPlaying(true);
+                  if (audioRef.current) {
+                    try {
+                      await audioRef.current.play();
+                    } catch (e) {
+                      console.warn(e);
+                    }
+                  }
                 }}
               >
                 <Clock3 size={13} /> {f.time} Replay segment
@@ -1677,7 +1861,7 @@ function ResultsDemo({ profile }: { profile: UserProfile | null }) {
       </div>
 
       {/* Card 5: Export Panel */}
-      <ExportPanel findings={sampleFindings} transcript={sampleTranscript} />
+      <ExportPanel findings={sampleFindings} transcript={recording.transcript || sampleTranscript} />
     </div>
   );
 }
@@ -1758,11 +1942,58 @@ function Sidebar({
       </nav>
 
       <div className="sidebar-bottom">
-        <div className="account">
-          <div className="avatar">{(profile.display_name || 'SP').slice(0, 2).toUpperCase()}</div>
-          <div>
-            <strong>{profile.display_name || 'SpeechLab speaker'}</strong>
-            <small>{profile.primary_goal || 'Practice workspace'}</small>
+        <div className="account" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          {profile.avatar_url ? (
+            <img
+              src={profile.avatar_url}
+              alt={profile.display_name}
+              style={{ width: '32px', height: '32px', borderRadius: '50%', objectFit: 'cover', flexShrink: 0 }}
+            />
+          ) : (
+            <div className="avatar" style={{ flexShrink: 0 }}>
+              {(profile.display_name || profile.email || 'SP').slice(0, 2).toUpperCase()}
+            </div>
+          )}
+          <div style={{ overflow: 'hidden', minWidth: 0, flex: 1 }}>
+            <strong
+              style={{
+                display: 'block',
+                textOverflow: 'ellipsis',
+                overflow: 'hidden',
+                whiteSpace: 'nowrap',
+                fontSize: '13px',
+              }}
+              title={profile.display_name}
+            >
+              {profile.display_name || 'SpeechLab speaker'}
+            </strong>
+            {profile.email && (
+              <small
+                style={{
+                  display: 'block',
+                  textOverflow: 'ellipsis',
+                  overflow: 'hidden',
+                  whiteSpace: 'nowrap',
+                  opacity: 0.75,
+                  fontSize: '11px',
+                }}
+                title={profile.email}
+              >
+                {profile.email}
+              </small>
+            )}
+            <small
+              style={{
+                display: 'block',
+                textOverflow: 'ellipsis',
+                overflow: 'hidden',
+                whiteSpace: 'nowrap',
+                fontSize: '10px',
+                color: 'var(--color-primary)',
+              }}
+            >
+              {profile.primary_goal || 'Practice workspace'}
+            </small>
           </div>
         </div>
         <button
@@ -1777,7 +2008,15 @@ function Sidebar({
   );
 }
 
-function AppHeader({ view, setView }: { view: View; setView: (view: View) => void }) {
+function AppHeader({
+  view,
+  setView,
+  profile,
+}: {
+  view: View;
+  setView: (view: View) => void;
+  profile: UserProfile;
+}) {
   const label = navItems.find((item) => item.id === view)?.label ?? 'Overview';
   return (
     <header className="app-header">
@@ -1786,6 +2025,23 @@ function AppHeader({ view, setView }: { view: View; setView: (view: View) => voi
         <h1>{label}</h1>
       </div>
       <div className="app-header-actions">
+        {profile.email && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              fontSize: '12px',
+              color: 'var(--color-text-secondary)',
+              borderRight: '1px solid var(--color-border)',
+              paddingRight: '12px',
+              marginRight: '4px',
+            }}
+          >
+            <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#10b981' }} />
+            <span>{profile.display_name}</span>
+          </div>
+        )}
         <div className="system-status">
           <span /> ANALYSIS READY
         </div>
@@ -1807,6 +2063,8 @@ function Workspace({
   plan: PracticePlan | null;
 }) {
   const [view, setView] = useState<View>('overview');
+  const [activeRecording, setActiveRecording] = useState<ActiveRecording>(DEFAULT_SAMPLE_RECORDING);
+
   const activePlan = useMemo(
     () =>
       plan || {
@@ -1823,21 +2081,7 @@ function Workspace({
   );
 
   const userProfile: UserProfile = useMemo(
-    () =>
-      profile || {
-        id: 'demo',
-        display_name: 'Demo speaker',
-        onboarding_completed: true,
-        primary_goal: 'Clearer pacing in presentations',
-        selected_contexts: ['University'],
-        experience_level: 'Intermediate',
-        coaching_priorities: ['Pacing', 'Pauses'],
-        feedback_style: 'Balanced',
-        detail_level: 'Prioritized',
-        practice_frequency: 'Weekly',
-        upcoming_event_date: null,
-        personal_goal: null,
-      },
+    () => profile || demoProfile,
     [profile]
   );
 
@@ -1846,9 +2090,9 @@ function Workspace({
       case 'overview':
         return <Overview setView={setView} profile={userProfile} plan={activePlan} onCompleteActivity={() => {}} />;
       case 'new':
-        return <NewAnalysis setView={setView} />;
+        return <NewAnalysis setView={setView} onSelectRecording={setActiveRecording} profile={userProfile} />;
       case 'results':
-        return <ResultsDemo profile={userProfile} />;
+        return <ResultsDemo profile={userProfile} recording={activeRecording} />;
       case 'practice':
         return (
           <div className="practice-studio">
@@ -1876,21 +2120,68 @@ function Workspace({
             <div className="section-kicker">/ WORKSPACE PREFERENCES</div>
             <h2>Settings & Privacy</h2>
             <p>Your audio and transcripts remain local and private by default.</p>
-            <Button variant="outline" onClick={onSignOut}>
-              <LogOut size={16} /> Sign out
-            </Button>
+
+            <div style={{ display: 'grid', gap: '20px', maxWidth: '640px', marginTop: '24px' }}>
+              <div className="playback-card">
+                <div className="section-kicker">AUTHENTICATED PROFILE</div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '16px', margin: '14px 0' }}>
+                  {userProfile.avatar_url ? (
+                    <img
+                      src={userProfile.avatar_url}
+                      alt={userProfile.display_name}
+                      style={{ width: '48px', height: '48px', borderRadius: '50%', objectFit: 'cover' }}
+                    />
+                  ) : (
+                    <div className="avatar" style={{ width: '48px', height: '48px', fontSize: '18px' }}>
+                      {(userProfile.display_name || userProfile.email || 'SP').slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: '18px' }}>{userProfile.display_name || 'SpeechLab speaker'}</h3>
+                    <p style={{ margin: '4px 0 0', color: 'var(--color-text-secondary)', fontSize: '14px' }}>
+                      {userProfile.email || 'No email attached'}
+                    </p>
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', borderTop: '1px solid var(--color-border)', paddingTop: '16px', marginTop: '16px', fontSize: '13px' }}>
+                  <div>
+                    <span style={{ color: 'var(--color-text-secondary)', display: 'block', fontSize: '11px', textTransform: 'uppercase' }}>Account ID</span>
+                    <span style={{ fontFamily: 'monospace', fontSize: '11px' }}>{userProfile.id}</span>
+                  </div>
+                  <div>
+                    <span style={{ color: 'var(--color-text-secondary)', display: 'block', fontSize: '11px', textTransform: 'uppercase' }}>Provider</span>
+                    <span>{userProfile.id === 'demo' ? 'Guest / Demo Mode' : (userProfile.email ? 'Google / Supabase Auth' : 'Authenticated')}</span>
+                  </div>
+                  <div>
+                    <span style={{ color: 'var(--color-text-secondary)', display: 'block', fontSize: '11px', textTransform: 'uppercase' }}>Primary Goal</span>
+                    <span>{userProfile.primary_goal || 'Clearer pacing'}</span>
+                  </div>
+                  <div>
+                    <span style={{ color: 'var(--color-text-secondary)', display: 'block', fontSize: '11px', textTransform: 'uppercase' }}>Cadence</span>
+                    <span>{userProfile.practice_frequency || 'Weekly'}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '12px' }}>
+                <Button variant="outline" onClick={onSignOut}>
+                  <LogOut size={16} /> Sign out
+                </Button>
+              </div>
+            </div>
           </div>
         );
       default:
         return <Overview setView={setView} profile={userProfile} plan={activePlan} onCompleteActivity={() => {}} />;
     }
-  }, [view, userProfile, activePlan, onSignOut]);
+  }, [view, userProfile, activePlan, activeRecording, onSignOut]);
 
   return (
     <div className="app-shell">
       <Sidebar view={view} setView={setView} onSignOut={onSignOut} profile={userProfile} />
       <main className="app-main">
-        <AppHeader view={view} setView={setView} />
+        <AppHeader view={view} setView={setView} profile={userProfile} />
         {content}
       </main>
     </div>
@@ -1904,6 +2195,8 @@ function Workspace({
 function App() {
   const [route, setRoute] = useState<Route>(getRoute());
   const [session, setSession] = useState<Session | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
 
   useEffect(() => {
     const update = () => setRoute(getRoute());
@@ -1927,16 +2220,69 @@ function App() {
   }, [session, route]);
 
   useEffect(() => {
-    if (!supabase) return;
+    if (!supabase) {
+      setAuthChecked(true);
+      return;
+    }
     let mounted = true;
-    supabase.auth.getSession().then(({ data }) => {
-      if (mounted) setSession(data.session);
-    });
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+
+    // Safety timeout: never block on restoring session longer than 1000ms
+    const safetyTimeout = setTimeout(() => {
+      if (mounted) setAuthChecked(true);
+    }, 1000);
+
+    // Load initial session and user profile
+    supabase.auth
+      .getSession()
+      .then(async ({ data }) => {
+        if (!mounted) return;
+        const initialSession = data?.session ?? null;
+        setSession(initialSession);
+        if (initialSession?.user) {
+          // Immediately set profile from Google/auth metadata synchronously
+          const provisional = buildProfileFromUser(initialSession.user);
+          setProfile(provisional);
+          // Sync database profile in background without blocking screen
+          fetchOrCreateUserProfile(initialSession.user)
+            .then((prof) => {
+              if (mounted) setProfile(prof);
+            })
+            .catch(() => {});
+        } else {
+          setProfile(null);
+        }
+      })
+      .catch((err) => {
+        console.warn('Initial session check error:', err);
+      })
+      .finally(() => {
+        if (mounted) {
+          clearTimeout(safetyTimeout);
+          setAuthChecked(true);
+        }
+      });
+
+    // Listen to auth events (Google OAuth callback, login, logout, session refresh)
+    const { data: listener } = supabase.auth.onAuthStateChange(async (_event, nextSession) => {
+      if (!mounted) return;
       setSession(nextSession);
+      if (nextSession?.user) {
+        const provisional = buildProfileFromUser(nextSession.user);
+        setProfile(provisional);
+        fetchOrCreateUserProfile(nextSession.user)
+          .then((prof) => {
+            if (mounted) setProfile(prof);
+          })
+          .catch(() => {});
+      } else {
+        setProfile(null);
+      }
+      setAuthChecked(true);
     });
+
     return () => {
       mounted = false;
+      clearTimeout(safetyTimeout);
       listener.subscription.unsubscribe();
     };
   }, []);
@@ -1944,15 +2290,27 @@ function App() {
   const signOut = async () => {
     if (supabase) await supabase.auth.signOut();
     setSession(null);
+    setProfile(null);
     navigate('/');
   };
+
+  if (!authChecked && hasSupabaseConfig && route === 'app') {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--color-bg)', color: 'var(--color-text)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', fontSize: '14px' }}>
+          <div className="btn-spinner" style={{ borderColor: 'var(--color-primary)', borderTopColor: 'transparent', width: '20px', height: '20px' }} />
+          <span>Restoring SpeechLab session…</span>
+        </div>
+      </div>
+    );
+  }
 
   if (route === 'landing') return <Landing />;
   if (route === 'login' || route === 'signup') return <AuthPage mode={route} />;
   return (
     <Workspace
       onSignOut={signOut}
-      profile={null}
+      profile={profile}
       plan={null}
     />
   );
