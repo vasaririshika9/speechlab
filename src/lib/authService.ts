@@ -609,6 +609,8 @@ export interface UserProfileData {
   display_name: string;
   email: string;
   avatar_url?: string;
+  avatar_path?: string | null;
+  avatar_removed?: boolean;
   onboarding_completed: boolean;
   primary_goal: string | null;
   selected_contexts: string[];
@@ -645,6 +647,8 @@ export function buildProfileFromUser(user: User): UserProfileData {
     display_name: fallbackName,
     email: email,
     avatar_url: avatarUrl,
+    avatar_path: null,
+    avatar_removed: false,
     onboarding_completed: true,
     primary_goal: 'Clearer pacing in presentations',
     selected_contexts: ['University'],
@@ -689,6 +693,21 @@ export async function fetchOrCreateUserProfile(user: User): Promise<UserProfileD
     const { data, error } = await Promise.race([queryPromise, timeoutPromise]);
 
     if (!error && data) {
+      const avatarPath = typeof data.avatar_path === 'string' ? data.avatar_path : null;
+      const avatarRemoved = data.avatar_removed === true;
+      let avatarUrl = avatarRemoved ? undefined : baseProfile.avatar_url;
+
+      if (avatarPath && !avatarRemoved) {
+        const { data: signedImage, error: signedImageError } = await supabase.storage
+          .from('profile-photos')
+          .createSignedUrl(avatarPath, 60 * 60 * 24);
+        if (signedImageError) {
+          console.warn('Unable to load the saved profile photo:', signedImageError.message);
+        } else {
+          avatarUrl = signedImage.signedUrl;
+        }
+      }
+
       if (googleName && (!data.display_name || data.display_name === baseProfile.email.split('@')[0])) {
         try {
           await supabase
@@ -704,6 +723,9 @@ export async function fetchOrCreateUserProfile(user: User): Promise<UserProfileD
       return {
         ...baseProfile,
         display_name: (data.display_name && data.display_name.trim()) ? data.display_name : baseProfile.display_name,
+        avatar_url: avatarUrl,
+        avatar_path: avatarPath,
+        avatar_removed: avatarRemoved,
         onboarding_completed: data.onboarding_completed ?? true,
         primary_goal: data.primary_goal ?? baseProfile.primary_goal,
         selected_contexts: Array.isArray(data.selected_contexts) ? data.selected_contexts : baseProfile.selected_contexts,
@@ -721,4 +743,182 @@ export async function fetchOrCreateUserProfile(user: User): Promise<UserProfileD
   }
 
   return baseProfile;
+}
+
+const PROFILE_PHOTO_BUCKET = 'profile-photos';
+const PROFILE_PHOTO_MIME_TYPES: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+};
+
+export async function validateProfilePhoto(file: File): Promise<string | null> {
+  if (file.size > 5 * 1024 * 1024) {
+    return 'Choose an image that is 5 MB or smaller.';
+  }
+
+  const extension = file.name.split('.').pop()?.toLowerCase() || '';
+  const expectedMimeType = PROFILE_PHOTO_MIME_TYPES[extension];
+  if (!expectedMimeType || (file.type && file.type !== expectedMimeType)) {
+    return 'Choose a JPG, JPEG, PNG, or WEBP image.';
+  }
+
+  let header: Uint8Array;
+  try {
+    header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  } catch {
+    return 'The selected image could not be read.';
+  }
+
+  const isJpeg = header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff;
+  const isPng =
+    header[0] === 0x89 &&
+    header[1] === 0x50 &&
+    header[2] === 0x4e &&
+    header[3] === 0x47 &&
+    header[4] === 0x0d &&
+    header[5] === 0x0a &&
+    header[6] === 0x1a &&
+    header[7] === 0x0a;
+  const isWebp =
+    header[0] === 0x52 &&
+    header[1] === 0x49 &&
+    header[2] === 0x46 &&
+    header[3] === 0x46 &&
+    header[8] === 0x57 &&
+    header[9] === 0x45 &&
+    header[10] === 0x42 &&
+    header[11] === 0x50;
+  const validContent =
+    expectedMimeType === 'image/jpeg' ? isJpeg :
+    expectedMimeType === 'image/png' ? isPng :
+    isWebp;
+  if (!validContent) {
+    return 'The selected file does not appear to be a valid JPG, PNG, or WEBP image.';
+  }
+
+  return null;
+}
+
+async function getCurrentProfileUser(userId: string): Promise<User> {
+  if (!supabase || !hasSupabaseConfig) {
+    throw new Error('Profile photo storage is not configured. Check the Supabase connection.');
+  }
+
+  const { data, error } = await supabase.auth.getUser();
+  if (error || !data.user) {
+    throw new Error(error?.message || 'Sign in again before changing your profile photo.');
+  }
+  if (data.user.id !== userId) {
+    throw new Error('You can only manage your own profile photo.');
+  }
+  return data.user;
+}
+
+export async function uploadProfilePhoto(
+  userId: string,
+  file: File,
+): Promise<{ avatarPath: string; avatarUrl: string; warning?: string }> {
+  const validationError = await validateProfilePhoto(file);
+  if (validationError) throw new Error(validationError);
+
+  await getCurrentProfileUser(userId);
+  if (!supabase) {
+    throw new Error('Profile photo storage is not configured. Check the Supabase connection.');
+  }
+
+  const { data: profile, error: profileError } = await supabase
+    .from('user_profiles')
+    .select('avatar_path')
+    .eq('id', userId)
+    .maybeSingle();
+  if (profileError) throw new Error(`Could not load your profile: ${profileError.message}`);
+  if (!profile) throw new Error('Your profile could not be found. Sign out and sign in again.');
+
+  const extension = file.name.split('.').pop()?.toLowerCase() || '';
+  const contentType = PROFILE_PHOTO_MIME_TYPES[extension];
+  const avatarPath = `${userId}/${crypto.randomUUID()}.${extension}`;
+  const { error: uploadError } = await supabase.storage
+    .from(PROFILE_PHOTO_BUCKET)
+    .upload(avatarPath, file, { contentType, upsert: false });
+  if (uploadError) throw new Error(`Photo upload failed: ${uploadError.message}`);
+
+  const { data: signedImage, error: signedImageError } = await supabase.storage
+    .from(PROFILE_PHOTO_BUCKET)
+    .createSignedUrl(avatarPath, 60 * 60 * 24);
+  if (signedImageError) {
+    const { error: cleanupError } = await supabase.storage.from(PROFILE_PHOTO_BUCKET).remove([avatarPath]);
+    const cleanupNote = cleanupError ? ` Cleanup also failed: ${cleanupError.message}` : '';
+    throw new Error(`Could not prepare the uploaded photo: ${signedImageError.message}.${cleanupNote}`);
+  }
+
+  const { data: updatedProfile, error: updateError } = await supabase
+    .from('user_profiles')
+    .update({
+      avatar_path: avatarPath,
+      avatar_removed: false,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', userId)
+    .select('id')
+    .maybeSingle();
+  if (updateError || !updatedProfile) {
+    const { error: cleanupError } = await supabase.storage.from(PROFILE_PHOTO_BUCKET).remove([avatarPath]);
+    const updateMessage = updateError?.message || 'No profile row was updated.';
+    const cleanupNote = cleanupError ? ` Cleanup also failed: ${cleanupError.message}` : '';
+    throw new Error(`Could not save your profile photo: ${updateMessage}.${cleanupNote}`);
+  }
+
+  let warning: string | undefined;
+  if (profile.avatar_path && profile.avatar_path !== avatarPath) {
+    const { error: removeError } = await supabase.storage
+      .from(PROFILE_PHOTO_BUCKET)
+      .remove([profile.avatar_path]);
+    if (removeError) warning = `The new photo was saved, but the previous file could not be removed: ${removeError.message}`;
+  }
+
+  return { avatarPath, avatarUrl: signedImage.signedUrl, warning };
+}
+
+export async function removeProfilePhoto(
+  userId: string,
+): Promise<{ warning?: string }> {
+  await getCurrentProfileUser(userId);
+  if (!supabase) {
+    throw new Error('Profile photo storage is not configured. Check the Supabase connection.');
+  }
+
+  const { data: profile, error: profileError } = await supabase
+    .from('user_profiles')
+    .select('avatar_path')
+    .eq('id', userId)
+    .maybeSingle();
+  if (profileError) throw new Error(`Could not load your profile: ${profileError.message}`);
+  if (!profile) throw new Error('Your profile could not be found. Sign out and sign in again.');
+
+  const { data: updatedProfile, error: updateError } = await supabase
+    .from('user_profiles')
+    .update({
+      avatar_path: null,
+      avatar_removed: true,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', userId)
+    .select('id')
+    .maybeSingle();
+  if (updateError || !updatedProfile) {
+    throw new Error(`Could not remove your profile photo: ${updateError?.message || 'No profile row was updated.'}`);
+  }
+
+  if (profile.avatar_path) {
+    const { error: removeError } = await supabase.storage
+      .from(PROFILE_PHOTO_BUCKET)
+      .remove([profile.avatar_path]);
+    if (removeError) {
+      return { warning: `Your photo was removed from your profile, but its stored file could not be deleted: ${removeError.message}` };
+    }
+  }
+
+  return {};
 }

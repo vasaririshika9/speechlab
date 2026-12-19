@@ -6,6 +6,7 @@ import {
   ArrowRight,
   AudioLines,
   BarChart3,
+  Camera,
   Check,
   CheckCircle2,
   Clock3,
@@ -32,9 +33,11 @@ import {
   Square,
   Target,
   TrendingUp,
+  Trash2,
   Upload,
   Volume2,
   VolumeX,
+  X,
   Zap,
 } from 'lucide-react';
 import { supabase, hasSupabaseConfig, supabaseUrl } from '@/lib/supabase';
@@ -49,6 +52,9 @@ import {
   sendPasswordReset,
   fetchOrCreateUserProfile,
   buildProfileFromUser,
+  uploadProfilePhoto,
+  removeProfilePhoto,
+  validateProfilePhoto,
   type UserProfileData,
 } from '@/lib/authService';
 
@@ -1914,6 +1920,178 @@ function ExportPanel({ findings, transcript }: { findings: Finding[]; transcript
    SHARED APP SHELL & NAVIGATION
    ========================================================================== */
 
+function ProfileAvatar({ profile, size = 32 }: { profile: UserProfile; size?: number }) {
+  const [imageFailed, setImageFailed] = useState(false);
+
+  useEffect(() => {
+    setImageFailed(false);
+  }, [profile.avatar_url]);
+
+  if (profile.avatar_url && !imageFailed) {
+    return (
+      <img
+        className="profile-avatar-image"
+        src={profile.avatar_url}
+        alt={`${profile.display_name || 'User'} profile`}
+        onError={() => setImageFailed(true)}
+        style={{ width: size, height: size }}
+      />
+    );
+  }
+
+  return (
+    <div
+      className="avatar"
+      aria-label="Default profile avatar"
+      style={{ width: size, height: size, fontSize: Math.max(11, size * 0.34), flexShrink: 0 }}
+    >
+      {(profile.display_name || profile.email || 'SP').slice(0, 2).toUpperCase()}
+    </div>
+  );
+}
+
+function ProfilePhotoManager({
+  profile,
+  onProfileUpdated,
+}: {
+  profile: UserProfile;
+  onProfileUpdated: (profile: UserProfile) => void;
+}) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [warningMessage, setWarningMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!selectedFile) {
+      setPreviewUrl(null);
+      return;
+    }
+
+    const objectUrl = URL.createObjectURL(selectedFile);
+    setPreviewUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [selectedFile]);
+
+  const handleFileSelection = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file) return;
+
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setWarningMessage(null);
+    const validationError = await validateProfilePhoto(file);
+    setErrorMessage(validationError);
+    setSelectedFile(validationError ? null : file);
+  };
+
+  const savePhoto = async () => {
+    if (!selectedFile || profile.id === 'demo') return;
+    setIsSaving(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setWarningMessage(null);
+    try {
+      const savedPhoto = await uploadProfilePhoto(profile.id, selectedFile);
+      onProfileUpdated({
+        ...profile,
+        avatar_url: savedPhoto.avatarUrl,
+        avatar_path: savedPhoto.avatarPath,
+        avatar_removed: false,
+      });
+      setSelectedFile(null);
+      setStatusMessage('Your profile photo was updated.');
+      setWarningMessage(savedPhoto.warning || null);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'The profile photo could not be uploaded.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const deletePhoto = async () => {
+    if (profile.id === 'demo') return;
+    setIsSaving(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setWarningMessage(null);
+    try {
+      const result = await removeProfilePhoto(profile.id);
+      onProfileUpdated({
+        ...profile,
+        avatar_url: undefined,
+        avatar_path: null,
+        avatar_removed: true,
+      });
+      setSelectedFile(null);
+      setStatusMessage('Your profile photo was removed.');
+      setWarningMessage(result.warning || null);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'The profile photo could not be removed.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const previewProfile = previewUrl ? { ...profile, avatar_url: previewUrl } : profile;
+
+  return (
+    <div className="profile-photo-manager">
+      <input
+        ref={fileInputRef}
+        className="visually-hidden"
+        type="file"
+        accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+        onChange={handleFileSelection}
+        disabled={isSaving}
+      />
+      <button
+        type="button"
+        className="profile-photo-editable"
+        onClick={() => fileInputRef.current?.click()}
+        aria-label="Choose or change profile photo"
+        disabled={isSaving}
+      >
+        <ProfileAvatar profile={previewProfile} size={88} />
+        <span className="profile-photo-camera"><Camera size={16} /></span>
+      </button>
+      <div className="profile-photo-details">
+        <div>
+          <strong>{profile.display_name || 'SpeechLab speaker'}</strong>
+          <span>{profile.email || 'Profile photo'}</span>
+        </div>
+        <p>JPG, JPEG, PNG, or WEBP. Maximum file size: 5 MB.</p>
+        <div className="profile-photo-actions">
+          <Button
+            variant="primary"
+            onClick={() => selectedFile ? void savePhoto() : fileInputRef.current?.click()}
+            disabled={isSaving}
+          >
+            <Upload size={15} /> {isSaving ? 'Saving…' : selectedFile ? 'Save photo' : profile.avatar_url ? 'Change photo' : 'Upload photo'}
+          </Button>
+          {selectedFile && (
+            <Button variant="outline" onClick={() => setSelectedFile(null)} disabled={isSaving}>
+              <X size={15} /> Cancel
+            </Button>
+          )}
+          {(profile.avatar_url || profile.avatar_path) && !selectedFile && (
+            <Button variant="outline" onClick={() => void deletePhoto()} disabled={isSaving}>
+              <Trash2 size={15} /> Remove
+            </Button>
+          )}
+        </div>
+        {errorMessage && <p className="profile-photo-message profile-photo-error" role="alert">{errorMessage}</p>}
+        {statusMessage && <p className="profile-photo-message profile-photo-success" role="status">{statusMessage}</p>}
+        {warningMessage && <p className="profile-photo-message profile-photo-warning" role="status">{warningMessage}</p>}
+      </div>
+    </div>
+  );
+}
+
 function Sidebar({
   view,
   setView,
@@ -1943,17 +2121,7 @@ function Sidebar({
 
       <div className="sidebar-bottom">
         <div className="account" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          {profile.avatar_url ? (
-            <img
-              src={profile.avatar_url}
-              alt={profile.display_name}
-              style={{ width: '32px', height: '32px', borderRadius: '50%', objectFit: 'cover', flexShrink: 0 }}
-            />
-          ) : (
-            <div className="avatar" style={{ flexShrink: 0 }}>
-              {(profile.display_name || profile.email || 'SP').slice(0, 2).toUpperCase()}
-            </div>
-          )}
+          <ProfileAvatar profile={profile} />
           <div style={{ overflow: 'hidden', minWidth: 0, flex: 1 }}>
             <strong
               style={{
@@ -2048,6 +2216,16 @@ function AppHeader({
         <Button variant="primary" onClick={() => setView('new')}>
           <Plus size={16} /> New analysis
         </Button>
+        <button
+          type="button"
+          className="header-profile-button"
+          onClick={() => setView('settings')}
+          aria-label="Open profile and photo settings"
+          title="Profile settings"
+        >
+          <ProfileAvatar profile={profile} size={38} />
+          <span className="profile-photo-camera"><Camera size={13} /></span>
+        </button>
       </div>
     </header>
   );
@@ -2055,10 +2233,12 @@ function AppHeader({
 
 function Workspace({
   onSignOut,
+  onProfileUpdated,
   profile,
   plan,
 }: {
   onSignOut: () => void;
+  onProfileUpdated: (profile: UserProfile) => void;
   profile: UserProfile | null;
   plan: PracticePlan | null;
 }) {
@@ -2124,25 +2304,7 @@ function Workspace({
             <div style={{ display: 'grid', gap: '20px', maxWidth: '640px', marginTop: '24px' }}>
               <div className="playback-card">
                 <div className="section-kicker">AUTHENTICATED PROFILE</div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '16px', margin: '14px 0' }}>
-                  {userProfile.avatar_url ? (
-                    <img
-                      src={userProfile.avatar_url}
-                      alt={userProfile.display_name}
-                      style={{ width: '48px', height: '48px', borderRadius: '50%', objectFit: 'cover' }}
-                    />
-                  ) : (
-                    <div className="avatar" style={{ width: '48px', height: '48px', fontSize: '18px' }}>
-                      {(userProfile.display_name || userProfile.email || 'SP').slice(0, 2).toUpperCase()}
-                    </div>
-                  )}
-                  <div>
-                    <h3 style={{ margin: 0, fontSize: '18px' }}>{userProfile.display_name || 'SpeechLab speaker'}</h3>
-                    <p style={{ margin: '4px 0 0', color: 'var(--color-text-secondary)', fontSize: '14px' }}>
-                      {userProfile.email || 'No email attached'}
-                    </p>
-                  </div>
-                </div>
+                <ProfilePhotoManager profile={userProfile} onProfileUpdated={onProfileUpdated} />
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', borderTop: '1px solid var(--color-border)', paddingTop: '16px', marginTop: '16px', fontSize: '13px' }}>
                   <div>
@@ -2175,7 +2337,7 @@ function Workspace({
       default:
         return <Overview setView={setView} profile={userProfile} plan={activePlan} onCompleteActivity={() => {}} />;
     }
-  }, [view, userProfile, activePlan, activeRecording, onSignOut]);
+  }, [view, userProfile, activePlan, activeRecording, onSignOut, onProfileUpdated]);
 
   return (
     <div className="app-shell">
@@ -2310,6 +2472,7 @@ function App() {
   return (
     <Workspace
       onSignOut={signOut}
+      onProfileUpdated={setProfile}
       profile={profile}
       plan={null}
     />
