@@ -15,7 +15,7 @@ export const API_BASE_URL = rawBaseUrl
   ? rawBaseUrl.replace(/\/+$/, '')
   : import.meta.env.DEV
   ? 'http://127.0.0.1:8000'
-  : '';
+  : 'https://speechlab.onrender.com';
 
 export class ApiError extends Error {
   status: number;
