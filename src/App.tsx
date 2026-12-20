@@ -40,7 +40,10 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { supabase, hasSupabaseConfig, supabaseUrl } from '@/lib/supabase';
+import {
+  supabase,
+  hasSupabaseConfig,
+} from '@/lib/supabase';
 import {
   signUpWithEmail,
   signInUser,
@@ -57,6 +60,9 @@ import {
   validateProfilePhoto,
   type UserProfileData,
 } from '@/lib/authService';
+import { OverviewPanel } from '@/components/OverviewPanel';
+import { NewAnalysisPanel } from '@/components/NewAnalysisPanel';
+import { ResultsPanel } from '@/components/ResultsPanel';
 
 
 type Route = 'landing' | 'login' | 'signup' | 'app';
@@ -66,6 +72,7 @@ type AnalysisMode = 'reference' | 'rubric';
 type UserProfile = UserProfileData;
 
 type ActiveRecording = {
+  id?: string;
   title: string;
   audioUrl: string;
   duration: number;
@@ -74,6 +81,7 @@ type ActiveRecording = {
   isSample: boolean;
   savedDate?: string;
   speakerName?: string;
+  waveformPeaks?: number[];
 };
 
 const demoProfile: UserProfile = {
@@ -2268,11 +2276,38 @@ function Workspace({
   const content = useMemo(() => {
     switch (view) {
       case 'overview':
-        return <Overview setView={setView} profile={userProfile} plan={activePlan} onCompleteActivity={() => {}} />;
+        return (
+          <OverviewPanel
+            profileDisplayName={userProfile.display_name}
+            profileEmail={userProfile.email}
+            onNavigateLanding={() => navigate('/')}
+            onNewAnalysis={() => setView('new')}
+            onOpenRecording={(rec) => {
+              setActiveRecording(rec);
+              setView('results');
+            }}
+          />
+        );
       case 'new':
-        return <NewAnalysis setView={setView} onSelectRecording={setActiveRecording} profile={userProfile} />;
+        return (
+          <NewAnalysisPanel
+            profileDisplayName={userProfile.display_name}
+            profileEmail={userProfile.email}
+            onRecordingReady={(rec) => {
+              setActiveRecording(rec);
+              setView('results');
+            }}
+          />
+        );
       case 'results':
-        return <ResultsDemo profile={userProfile} recording={activeRecording} />;
+        return (
+          <ResultsPanel
+            recording={activeRecording}
+            profileDisplayName={userProfile.display_name}
+            onBack={() => setView('overview')}
+            onPractice={() => setView('new')}
+          />
+        );
       case 'practice':
         return (
           <div className="practice-studio">
@@ -2335,7 +2370,18 @@ function Workspace({
           </div>
         );
       default:
-        return <Overview setView={setView} profile={userProfile} plan={activePlan} onCompleteActivity={() => {}} />;
+        return (
+          <OverviewPanel
+            profileDisplayName={userProfile.display_name}
+            profileEmail={userProfile.email}
+            onNavigateLanding={() => navigate('/')}
+            onNewAnalysis={() => setView('new')}
+            onOpenRecording={(rec) => {
+              setActiveRecording(rec);
+              setView('results');
+            }}
+          />
+        );
     }
   }, [view, userProfile, activePlan, activeRecording, onSignOut, onProfileUpdated]);
 
