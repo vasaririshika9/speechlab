@@ -738,6 +738,19 @@ export async function fetchOrCreateUserProfile(user: User): Promise<UserProfileD
         personal_goal: data.personal_goal ?? null,
       };
     }
+
+    if (!error && !data) {
+      // Ensure a single profile row exists via idempotent upsert (never duplicates)
+      await supabase.from('user_profiles').upsert(
+        {
+          id: user.id,
+          email: baseProfile.email,
+          display_name: baseProfile.display_name,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id', ignoreDuplicates: true }
+      );
+    }
   } catch {
     // Fall back to baseProfile from Google metadata if anything fails
   }
@@ -838,10 +851,10 @@ export async function uploadProfilePhoto(
 
   const extension = file.name.split('.').pop()?.toLowerCase() || '';
   const contentType = PROFILE_PHOTO_MIME_TYPES[extension];
-  const avatarPath = `${userId}/${crypto.randomUUID()}.${extension}`;
+  const avatarPath = `${userId}/avatar.${extension}`;
   const { error: uploadError } = await supabase.storage
     .from(PROFILE_PHOTO_BUCKET)
-    .upload(avatarPath, file, { contentType, upsert: false });
+    .upload(avatarPath, file, { contentType, upsert: true });
   if (uploadError) throw new Error(`Photo upload failed: ${uploadError.message}`);
 
   const { data: signedImage, error: signedImageError } = await supabase.storage

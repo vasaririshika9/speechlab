@@ -2439,53 +2439,35 @@ function App() {
       if (mounted) setAuthChecked(true);
     }, 1000);
 
-    // Load initial session and user profile
-    supabase.auth
-      .getSession()
-      .then(async ({ data }) => {
-        if (!mounted) return;
-        const initialSession = data?.session ?? null;
-        setSession(initialSession);
-        if (initialSession?.user) {
-          // Immediately set profile from Google/auth metadata synchronously
-          const provisional = buildProfileFromUser(initialSession.user);
-          setProfile(provisional);
-          // Sync database profile in background without blocking screen
-          fetchOrCreateUserProfile(initialSession.user)
+    // Deduplicate profile fetches across StrictMode double-mount and INITIAL_SESSION + getSession
+    let lastSyncedUserId: string | null = null;
+    const syncUser = (nextSession: Session | null) => {
+      if (!mounted) return;
+      setSession(nextSession);
+      if (nextSession?.user) {
+        const uid = nextSession.user.id;
+        setProfile((prev) => (prev?.id === uid ? prev : buildProfileFromUser(nextSession.user)));
+        if (lastSyncedUserId !== uid) {
+          lastSyncedUserId = uid;
+          fetchOrCreateUserProfile(nextSession.user)
             .then((prof) => {
               if (mounted) setProfile(prof);
             })
             .catch(() => {});
-        } else {
-          setProfile(null);
         }
-      })
-      .catch((err) => {
-        console.warn('Initial session check error:', err);
-      })
-      .finally(() => {
-        if (mounted) {
-          clearTimeout(safetyTimeout);
-          setAuthChecked(true);
-        }
-      });
-
-    // Listen to auth events (Google OAuth callback, login, logout, session refresh)
-    const { data: listener } = supabase.auth.onAuthStateChange(async (_event, nextSession) => {
-      if (!mounted) return;
-      setSession(nextSession);
-      if (nextSession?.user) {
-        const provisional = buildProfileFromUser(nextSession.user);
-        setProfile(provisional);
-        fetchOrCreateUserProfile(nextSession.user)
-          .then((prof) => {
-            if (mounted) setProfile(prof);
-          })
-          .catch(() => {});
       } else {
+        lastSyncedUserId = null;
         setProfile(null);
       }
-      setAuthChecked(true);
+    };
+
+    // Listen to auth events (emits INITIAL_SESSION immediately in Supabase v2)
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      syncUser(nextSession);
+      if (mounted) {
+        clearTimeout(safetyTimeout);
+        setAuthChecked(true);
+      }
     });
 
     return () => {
