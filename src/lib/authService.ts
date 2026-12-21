@@ -697,14 +697,14 @@ export async function fetchOrCreateUserProfile(user: User): Promise<UserProfileD
       const avatarRemoved = data.avatar_removed === true;
       let avatarUrl = avatarRemoved ? undefined : baseProfile.avatar_url;
 
-      if (avatarPath && !avatarRemoved) {
+      if (avatarPath) {
         const { data: signedImage, error: signedImageError } = await supabase.storage
-          .from('profile-photos')
-          .createSignedUrl(avatarPath, 60 * 60 * 24);
+          .from(PROFILE_PHOTO_BUCKET)
+          .createSignedUrl(avatarPath, 60 * 60);
         if (signedImageError) {
           console.warn('Unable to load the saved profile photo:', signedImageError.message);
         } else {
-          avatarUrl = signedImage.signedUrl;
+          avatarUrl = addAvatarCacheBuster(signedImage.signedUrl);
         }
       }
 
@@ -758,13 +758,18 @@ export async function fetchOrCreateUserProfile(user: User): Promise<UserProfileD
   return baseProfile;
 }
 
-const PROFILE_PHOTO_BUCKET = 'profile-photos';
+const PROFILE_PHOTO_BUCKET = 'avatars';
 const PROFILE_PHOTO_MIME_TYPES: Record<string, string> = {
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   png: 'image/png',
   webp: 'image/webp',
 };
+
+function addAvatarCacheBuster(signedUrl: string): string {
+  const separator = signedUrl.includes('?') ? '&' : '?';
+  return `${signedUrl}${separator}t=${Date.now()}`;
+}
 
 export async function validateProfilePhoto(file: File): Promise<string | null> {
   if (file.size > 5 * 1024 * 1024) {
@@ -847,7 +852,6 @@ export async function uploadProfilePhoto(
     .eq('id', userId)
     .maybeSingle();
   if (profileError) throw new Error(`Could not load your profile: ${profileError.message}`);
-  if (!profile) throw new Error('Your profile could not be found. Sign out and sign in again.');
 
   const extension = file.name.split('.').pop()?.toLowerCase() || '';
   const contentType = PROFILE_PHOTO_MIME_TYPES[extension];
@@ -859,39 +863,43 @@ export async function uploadProfilePhoto(
 
   const { data: signedImage, error: signedImageError } = await supabase.storage
     .from(PROFILE_PHOTO_BUCKET)
-    .createSignedUrl(avatarPath, 60 * 60 * 24);
+    .createSignedUrl(avatarPath, 60 * 60);
   if (signedImageError) {
-    const { error: cleanupError } = await supabase.storage.from(PROFILE_PHOTO_BUCKET).remove([avatarPath]);
-    const cleanupNote = cleanupError ? ` Cleanup also failed: ${cleanupError.message}` : '';
+    let cleanupNote = '';
+    if (profile?.avatar_path !== avatarPath) {
+      const { error: cleanupError } = await supabase.storage.from(PROFILE_PHOTO_BUCKET).remove([avatarPath]);
+      cleanupNote = cleanupError ? ` Cleanup also failed: ${cleanupError.message}` : '';
+    }
     throw new Error(`Could not prepare the uploaded photo: ${signedImageError.message}.${cleanupNote}`);
   }
 
   const { data: updatedProfile, error: updateError } = await supabase
     .from('user_profiles')
-    .update({
+    .upsert({
+      id: userId,
       avatar_path: avatarPath,
-      avatar_removed: false,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', userId)
+    }, { onConflict: 'id' })
     .select('id')
     .maybeSingle();
   if (updateError || !updatedProfile) {
-    const { error: cleanupError } = await supabase.storage.from(PROFILE_PHOTO_BUCKET).remove([avatarPath]);
+    let cleanupNote = '';
+    if (profile?.avatar_path !== avatarPath) {
+      const { error: cleanupError } = await supabase.storage.from(PROFILE_PHOTO_BUCKET).remove([avatarPath]);
+      cleanupNote = cleanupError ? ` Cleanup also failed: ${cleanupError.message}` : '';
+    }
     const updateMessage = updateError?.message || 'No profile row was updated.';
-    const cleanupNote = cleanupError ? ` Cleanup also failed: ${cleanupError.message}` : '';
     throw new Error(`Could not save your profile photo: ${updateMessage}.${cleanupNote}`);
   }
 
   let warning: string | undefined;
-  if (profile.avatar_path && profile.avatar_path !== avatarPath) {
+  if (profile?.avatar_path && profile.avatar_path !== avatarPath) {
     const { error: removeError } = await supabase.storage
       .from(PROFILE_PHOTO_BUCKET)
       .remove([profile.avatar_path]);
     if (removeError) warning = `The new photo was saved, but the previous file could not be removed: ${removeError.message}`;
   }
 
-  return { avatarPath, avatarUrl: signedImage.signedUrl, warning };
+  return { avatarPath, avatarUrl: addAvatarCacheBuster(signedImage.signedUrl), warning };
 }
 
 export async function removeProfilePhoto(
